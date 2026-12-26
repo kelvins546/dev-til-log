@@ -1,0 +1,33 @@
+name: Daily Random Commits
+
+on:
+  schedule:
+    - cron: "0 1 * * *" # Runs daily around 9:00 AM PHT (UTC+8)
+  workflow_dispatch: # Lets you trigger it manually to test
+
+permissions:
+  contents: write
+
+jobs:
+  commit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Create 3 to 9 daily commits
+        run: |
+          git config user.name "kelvins546"
+          git config user.email "kken5848@gmail.com"
+
+          mkdir -p logs
+          COUNT=$((RANDOM % 7 + 3))
+          DATE=$(date -u +"%Y-%m-%d")
+
+          for i in $(seq 1 $COUNT); do
+            TIMESTAMP=$(date -u +"%Y-%m-%d %H:%M:%S UTC")
+            echo "- Entry $i at $TIMESTAMP" >> "logs/${DATE}.md"
+            git add "logs/${DATE}.md"
+            git commit -m "docs: log update $i for $DATE"
+          done
+
+          git push
