@@ -2,22 +2,28 @@ name: Daily Random Commits
 
 on:
   schedule:
-    - cron: "0 1 * * *" # Runs daily around 9:00 AM PHT (UTC+8)
-  workflow_dispatch: # Lets you trigger it manually to test
+    - cron: "13 21 * * *"  # ~5:13 AM PHT (21:13 UTC) - main commit job
+    - cron: "13 22 * * *"  # ~6:13 AM PHT (22:13 UTC) - 1-hour verification & fallback
+  workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
   commit:
+    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '13 21 * * *'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
 
       - name: Create 3 to 9 daily commits
         run: |
           git config user.name "kelvins546"
           git config user.email "kken5848@gmail.com"
+          git pull --rebase origin main || true
 
           mkdir -p logs
           COUNT=$((RANDOM % 7 + 3))
@@ -30,4 +36,50 @@ jobs:
             git commit -m "docs: log update $i for $DATE"
           done
 
-          git push
+          git push origin HEAD:main
+
+  verify-commit:
+    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '13 22 * * *'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 5
+
+      - name: Check if today's commits exist
+        id: check
+        run: |
+          DATE=$(date -u +"%Y-%m-%d")
+          FILE="logs/${DATE}.md"
+
+          if [ ! -f "$FILE" ]; then
+            echo "MISSING=true" >> "$GITHUB_OUTPUT"
+            echo "::error::No log file found for ${DATE} at 6:00 AM PHT check."
+            exit 0
+          fi
+
+          TODAY_COMMITS=$(git log -n 20 --since="${DATE} 00:00:00 UTC" --author="kken5848@gmail.com" --oneline | wc -l)
+          echo "Found ${TODAY_COMMITS} commits for ${DATE}"
+
+          if [ "$TODAY_COMMITS" -lt 3 ]; then
+            echo "MISSING=true" >> "$GITHUB_OUTPUT"
+            echo "::warning::Expected at least 3 commits for ${DATE}, found ${TODAY_COMMITS}."
+          else
+            echo "MISSING=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Fallback commit if missed
+        if: steps.check.outputs.MISSING == 'true'
+        run: |
+          git config user.name "kelvins546"
+          git config user.email "kken5848@gmail.com"
+          git pull --rebase origin main || true
+
+          mkdir -p logs
+          DATE=$(date -u +"%Y-%m-%d")
+          TIMESTAMP=$(date -u +"%Y-%m-%d %H:%M:%S UTC")
+          echo "- Fallback entry at $TIMESTAMP" >> "logs/${DATE}.md"
+          git add "logs/${DATE}.md"
+          git commit -m "docs: fallback log update for $DATE"
+          git push origin HEAD:main
