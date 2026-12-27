@@ -2,12 +2,25 @@ name: Daily Random Commits
 
 on:
   schedule:
-    - cron: "13 21 * * *"  # ~5:13 AM PHT (21:13 UTC) - main commit job
-    - cron: "13 22 * * *"  # ~6:13 AM PHT (22:13 UTC) - 1-hour verification & fallback
+    - cron: "13 21 * * *"  # ~5:13 AM PHT (21:13 UTC prev day) - main commit job
+    - cron: "17 22 * * *"  # ~6:17 AM PHT (22:17 UTC prev day) - fallback check 1
+    - cron: "19 0 * * *"   # ~8:19 AM PHT (00:19 UTC)          - fallback check 2
+    - cron: "23 2 * * *"   # ~10:23 AM PHT (02:23 UTC)         - fallback check 3
+    - cron: "29 5 * * *"   # ~1:29 PM PHT (05:29 UTC)          - fallback check 4
+    - cron: "41 13 * * *"  # ~9:41 PM PHT (13:41 UTC)          - evening safety net
   workflow_dispatch:
 
 permissions:
   contents: write
+
+concurrency:
+  group: daily-random-commits
+  cancel-in-progress: false
+
+env:
+  TZ: Asia/Manila
+  GIT_NAME: kelvins546
+  GIT_EMAIL: 129967159+kelvins546@users.noreply.github.com
 
 jobs:
   commit:
@@ -19,67 +32,139 @@ jobs:
           ref: main
           fetch-depth: 0
 
-      - name: Create 3 to 9 daily commits
+      - name: Create weighted daily commits
         run: |
-          git config user.name "kelvins546"
-          git config user.email "kken5848@gmail.com"
-          git pull --rebase origin main || true
+          git config user.name "$GIT_NAME"
+          git config user.email "$GIT_EMAIL"
 
           mkdir -p logs
-          COUNT=$((RANDOM % 7 + 3))
-          DATE=$(date -u +"%Y-%m-%d")
+          DATE=$(date +"%Y-%m-%d")
+          FILE="logs/${DATE}.md"
 
-          for i in $(seq 1 $COUNT); do
-            TIMESTAMP=$(date -u +"%Y-%m-%d %H:%M:%S UTC")
-            echo "- Entry $i at $TIMESTAMP" >> "logs/${DATE}.md"
-            git add "logs/${DATE}.md"
+          # Weighted distribution: 65% -> 2-5, 20% -> 6-7, 15% -> 8-14
+          roll=$((RANDOM % 100))
+          if [ "$roll" -lt 65 ]; then
+            COUNT=$((RANDOM % 4 + 2))
+          elif [ "$roll" -lt 85 ]; then
+            COUNT=$((RANDOM % 2 + 6))
+          else
+            COUNT=$((RANDOM % 7 + 8))
+          fi
+
+          echo "Creating ${COUNT} commit(s) for ${DATE}"
+          for i in $(seq 1 "$COUNT"); do
+            TIMESTAMP=$(date +"%Y-%m-%d %H:%M:%S %z")
+            echo "- Entry $i at $TIMESTAMP" >> "$FILE"
+            git add "$FILE"
             git commit -m "docs: log update $i for $DATE"
           done
 
+          git pull --rebase origin main
           git push origin HEAD:main
 
+      - name: Send Telegram alert on failure
+        if: failure()
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$TELEGRAM_CHAT_ID" ]; then
+            echo "::warning::Telegram secrets not configured; skipping alert."
+            exit 0
+          fi
+          curl -fsS -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+            -d "chat_id=${TELEGRAM_CHAT_ID}" \
+            --data-urlencode "text=dev-til-log: commit job failed on $(date +'%Y-%m-%d %H:%M PHT'). Check run: ${RUN_URL}"
+
   verify-commit:
-    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '13 22 * * *'
+    needs: commit
+    if: (!cancelled()) && (github.event_name == 'workflow_dispatch' || github.event.schedule != '13 21 * * *')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           ref: main
-          fetch-depth: 5
+          fetch-depth: 0
 
       - name: Check if today's commits exist
         id: check
         run: |
-          DATE=$(date -u +"%Y-%m-%d")
+          DATE=$(date +"%Y-%m-%d")
           FILE="logs/${DATE}.md"
 
           if [ ! -f "$FILE" ]; then
             echo "MISSING=true" >> "$GITHUB_OUTPUT"
-            echo "::error::No log file found for ${DATE} at 6:00 AM PHT check."
+            echo "::warning::No log file found for ${DATE} at $(date +'%H:%M') PHT check."
             exit 0
           fi
 
-          TODAY_COMMITS=$(git log -n 20 --since="${DATE} 00:00:00 UTC" --author="kken5848@gmail.com" --oneline | wc -l)
-          echo "Found ${TODAY_COMMITS} commits for ${DATE}"
+          TODAY_COMMITS=$(git log --fixed-strings --since="${DATE} 00:00:00 +0800" --author="$GIT_EMAIL" --oneline -- "$FILE" | wc -l | tr -d ' ')
+          echo "Found ${TODAY_COMMITS} commit(s) for ${DATE} in ${FILE}"
 
-          if [ "$TODAY_COMMITS" -lt 3 ]; then
+          if [ "$TODAY_COMMITS" -lt 1 ]; then
             echo "MISSING=true" >> "$GITHUB_OUTPUT"
-            echo "::warning::Expected at least 3 commits for ${DATE}, found ${TODAY_COMMITS}."
+            echo "::warning::No commits found for ${DATE} at $(date +'%H:%M') PHT check."
           else
             echo "MISSING=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Fallback commit if missed
+      - name: Fallback weighted commits if missed
         if: steps.check.outputs.MISSING == 'true'
         run: |
-          git config user.name "kelvins546"
-          git config user.email "kken5848@gmail.com"
-          git pull --rebase origin main || true
+          git config user.name "$GIT_NAME"
+          git config user.email "$GIT_EMAIL"
 
           mkdir -p logs
-          DATE=$(date -u +"%Y-%m-%d")
-          TIMESTAMP=$(date -u +"%Y-%m-%d %H:%M:%S UTC")
-          echo "- Fallback entry at $TIMESTAMP" >> "logs/${DATE}.md"
-          git add "logs/${DATE}.md"
-          git commit -m "docs: fallback log update for $DATE"
+          DATE=$(date +"%Y-%m-%d")
+          FILE="logs/${DATE}.md"
+
+          # Weighted distribution: 65% -> 2-5, 20% -> 6-7, 15% -> 8-14
+          roll=$((RANDOM % 100))
+          if [ "$roll" -lt 65 ]; then
+            COUNT=$((RANDOM % 4 + 2))
+          elif [ "$roll" -lt 85 ]; then
+            COUNT=$((RANDOM % 2 + 6))
+          else
+            COUNT=$((RANDOM % 7 + 8))
+          fi
+
+          echo "Creating ${COUNT} fallback commit(s) for ${DATE}"
+          for i in $(seq 1 "$COUNT"); do
+            TIMESTAMP=$(date +"%Y-%m-%d %H:%M:%S %z")
+            echo "- Fallback entry $i at $TIMESTAMP" >> "$FILE"
+            git add "$FILE"
+            git commit -m "docs: fallback log update $i for $DATE"
+          done
+
+          git pull --rebase origin main
           git push origin HEAD:main
+
+      - name: Send Telegram alert on failure
+        if: failure()
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$TELEGRAM_CHAT_ID" ]; then
+            echo "::warning::Telegram secrets not configured; skipping alert."
+            exit 0
+          fi
+          curl -fsS -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+            -d "chat_id=${TELEGRAM_CHAT_ID}" \
+            --data-urlencode "text=dev-til-log: verify-commit job failed on $(date +'%Y-%m-%d %H:%M PHT'). Check run: ${RUN_URL}"
+
+      - name: Send Telegram heads-up if 9:41 PM slot rescued the day
+        if: success() && github.event.schedule == '41 13 * * *' && steps.check.outputs.MISSING == 'true'
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$TELEGRAM_CHAT_ID" ]; then
+            exit 0
+          fi
+          curl -fsS -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+            -d "chat_id=${TELEGRAM_CHAT_ID}" \
+            --data-urlencode "text=dev-til-log: earlier slots missed on $(date +'%Y-%m-%d'); 9:41 PM PHT fallback pushed commits. Run: ${RUN_URL}"
